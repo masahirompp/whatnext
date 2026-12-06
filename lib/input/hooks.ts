@@ -148,8 +148,10 @@ export function supplement(
   // 会話記録のターンの始まり(指示の行か、ターンを始めた通知の行)。
   const tt = tr?.turnAt ?? tp;
   // フックの値は今のターンの始まりより後のものだけ。会話記録にそれより新しいターンの始まりがあれば
-  // (フックを受けていない指示や通知)、そちらで引く。
-  const floor = Math.max(ht ?? -Infinity, tt === undefined ? -Infinity : tt - SLACK);
+  // (フックを受けていない指示や通知)、そちらで引く。許容は付けない。同じターンのフックの値は、
+  // 会話記録のターンの始まりの行の時刻より後に受ける。許容を付けると、新しいターンの始まりの直前に受けた
+  // 前のターンの値(Stop の応答など)が、今のターンの値として出る。
+  const floor = Math.max(ht ?? -Infinity, tt ?? -Infinity);
   const fresh = (at: number | undefined) => at !== undefined && at >= floor;
   // 会話記録の値は、会話記録のターンの始まりが、フックのターンの始まりの2秒前以降のときだけ使う。
   // 通知で始まったターンでも、会話記録が同じ通知の行で境を引いていれば今のターンの値で、

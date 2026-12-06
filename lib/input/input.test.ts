@@ -622,6 +622,68 @@ describe('会話記録 (シナリオ 33、34)', () => {
     });
   });
 
+  it('フックが通知を受けていなければ、通知の行の2秒前以内に受けた前のターンのフックの値も出さない(#394)', async () => {
+    // フック: 指示 → 質問 → 権限の確認 → Stop か StopFailure。どれも通知の行(T(60))の少し前に受け、
+    // 通知の UserPromptSubmit は受けていない。同じターンのフックは会話記録の行の少し後に受ける(実測で +11〜18ms)
+    const notifiedAt = Date.parse(T(60));
+    const hooks = (gap: number, end: object) => {
+      let t = 0;
+      const store = new HookStore(() => t);
+      const hook = (at: number, body: object) => {
+        t = at;
+        store.receiveHook({session_id: 'sid-1', ...body});
+      };
+      hook(Date.parse(T(1)) + 15, {hook_event_name: 'UserPromptSubmit', prompt: 'run the tests in background'});
+      hook(notifiedAt - gap - 30, {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'AskUserQuestion',
+        tool_input: {questions: [{question: 'Which suite?'}]},
+      });
+      hook(notifiedAt - gap - 20, {
+        hook_event_name: 'PermissionRequest',
+        tool_name: 'Bash',
+        tool_input: {command: 'npm test'},
+      });
+      hook(notifiedAt - gap, end);
+      return store.get('sid-1');
+    };
+    const ends = [
+      {hook_event_name: 'Stop', last_assistant_message: 'Started the tests.'},
+      {hook_event_name: 'StopFailure', error: 'rate_limit', last_assistant_message: 'API Error: rate limited'},
+    ];
+    const prompt = {text: 'run the tests in background', at: Date.parse(T(1)) + 15};
+    const before = [
+      {type: 'user', timestamp: T(1), message: {content: 'run the tests in background'}},
+      {type: 'assistant', timestamp: T(59), message: {content: [{type: 'text', text: 'Started the tests.'}]}},
+      {type: 'system', subtype: 'turn_duration', timestamp: T(59)},
+    ];
+    const read = async (rows: object[]) => new Transcripts((await transcriptDir(rows)).dir).read('sid-1');
+    const started = await read([...before, notificationTurn(60)]);
+    // 通知のターンを断って中断した(Stop は届かない)
+    const declined = await read([
+      ...before,
+      notificationTurn(60),
+      {
+        type: 'assistant',
+        timestamp: T(61),
+        message: {content: [{type: 'text', text: 'The tests finished. Removing the build directory.'}]},
+      },
+      bashUse('tu1', 'rm -rf build', 61),
+      ...rejectedRows('tu1', 70),
+    ]);
+    for (const gap of [1, 500, 1999]) {
+      for (const end of ends) {
+        const store = hooks(gap, end);
+        expect(supplement(store, started, undefined)).toEqual({prompt});
+        expect(supplement(store, declined, undefined)).toEqual({
+          prompt,
+          lastText: 'The tests finished. Removing the build directory.',
+          haltAt: Date.parse(T(70)),
+        });
+      }
+    }
+  });
+
   it('ターンを始めなかった通知の行(記録だけ)は境にせず、最後の応答を残す(#387)', async () => {
     const {dir} = await transcriptDir([
       {type: 'user', timestamp: T(1), message: {content: 'run the tests in background'}},
