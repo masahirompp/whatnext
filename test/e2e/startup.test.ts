@@ -136,12 +136,23 @@ describe('更新と Usage', () => {
     await h.waitFor(/fake claude attached/);
     await h.keys('C-q', 'C-l');
     await h.waitFor(/^> alpha/m);
-    await sleep(2500);
+    // 戻ったことを一覧が扱い終える(debug.log に return が出る)のを待ってから更新キーを押し、その更新が終わるまで待つ。
+    // 取り直すなら、claude -p は戻ったときに呼ばれ、あとに押した更新キーの更新が終わるより先に始まっている。
+    // 固定の時間で待つと、負荷で取り直しが始まる前に数えて通ってしまう(#383)。前の更新キーの Refreshed. が消えてから押す
+    await h.until(
+      'return a0000000 in debug.log',
+      () => h.log(),
+      v => / return a0000000$/m.test(v),
+    );
+    await h.waitFor(s => !/Refreshed\./.test(s));
+    await h.refresh();
+    expect(h.calls().filter(c => c.args[0] === '-p')).toHaveLength(1);
     expect(h.file('usage.count')).toBe('1');
     // 更新の間隔(既定は 60 秒)たつと自動で更新し、戻ると取り直す
     h.conf({});
     h.update('beta', {state: 'done', status: 'idle'});
-    // 更新と更新の間は並びも段も変わらない
+    // 更新と更新の間は並びも段も変わらない。一定の時間に更新が起きないこと自体を確かめるので、あとに待てる出来事がなく、
+    // 固定の時間で待つ(#383)
     await sleep(3000);
     expect(h.screen()).toMatch(/beta +Working/);
     await h.waitFor(/beta +Review/, REFRESH_MS + 8000);
@@ -155,8 +166,31 @@ describe('更新と Usage', () => {
     h = new Harness();
     h.agents([bg('a', {name: 'alpha'})]);
     h.conf({usageFail: true});
-    await h.start();
-    await sleep(1500);
+    // 取り直しの最短の間隔を短くし、更新キーで2回目の取得を始められるようにする
+    await h.start({env: {WHATNEXT_USAGE_MIN_MS: '1'}});
+    // 取得している間は取り直さないので、2回目の claude -p が呼ばれたら、1回目(失敗)の結果は扱い終えている。
+    // そのあとに押したキーの描き直し(入力欄を開いて閉じる)が出るまで待ってから確かめる。固定の時間で待つと、
+    // 負荷で1回目の結果を扱う前に確かめて通ってしまう(#383)
+    const usageCalls = () => h.calls().filter(c => c.args[0] === '-p').length;
+    // 1回目の取得中に押した更新キーは取り直さないので、2回目が呼ばれるまで押し直す
+    for (let i = 0; ; i++) {
+      await h.keys('r');
+      try {
+        await h.until(
+          'the second claude -p',
+          () => String(usageCalls()),
+          v => Number(v) >= 2,
+          1000,
+        );
+        break;
+      } catch (e) {
+        if (i === 9) throw e;
+      }
+    }
+    await h.keys('e');
+    await h.waitFor(/Note for alpha/);
+    await h.keys('Escape');
+    await h.waitFor(s => !/Note for/.test(s) && /q quit/.test(s));
     expect(h.screen()).not.toMatch(/session \d+%/);
     expect(h.screen()).toMatch(/alpha/);
   });
