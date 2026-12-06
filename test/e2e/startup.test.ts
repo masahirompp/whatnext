@@ -136,16 +136,20 @@ describe('更新と Usage', () => {
     await h.waitFor(/fake claude attached/);
     await h.keys('C-q', 'C-l');
     await h.waitFor(/^> alpha/m);
-    // 戻ったことを一覧が扱い終える(debug.log に return が出る)のを待ってから更新キーを押し、その更新が終わるまで待つ。
-    // 取り直すなら、claude -p は戻ったときに呼ばれ、あとに押した更新キーの更新が終わるより先に始まっている。
-    // 固定の時間で待つと、負荷で取り直しが始まる前に数えて通ってしまう(#383)。前の更新キーの Refreshed. が消えてから押す
+    // 戻ったときの処理(debug.log に return が出る)は、Usage を取り直すかを決めてから、更新を始める。その更新が終わるまで
+    // 待ってから数える。取り直すなら、claude -p は、その更新の claude agents(1.5 秒かかる)より先に始まっている。
+    // 終わったことは、戻ったときの処理よりあとに処理されるキー(入力欄を開いて閉じる)の描き直しに refreshing... が
+    // 出ていないことで見る(更新キーで待つと、起動時の取得から負荷で最短の間隔を越えたとき、そのキーが取り直してしまう)。
+    // 固定の時間で待つと、負荷で取り直しが始まる前に数えて通ってしまう(#383)
     await h.until(
       'return a0000000 in debug.log',
       () => h.log(),
       v => / return a0000000$/m.test(v),
     );
-    await h.waitFor(s => !/Refreshed\./.test(s));
-    await h.refresh();
+    await h.keys('e');
+    await h.waitFor(/Note for alpha/);
+    await h.keys('Escape');
+    await h.waitFor(s => !/Note for/.test(s) && /q quit/.test(s) && !/refreshing\.\.\./.test(s), 15000);
     expect(h.calls().filter(c => c.args[0] === '-p')).toHaveLength(1);
     expect(h.file('usage.count')).toBe('1');
     // 更新の間隔(既定は 60 秒)たつと自動で更新し、戻ると取り直す
