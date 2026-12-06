@@ -136,12 +136,27 @@ describe('更新と Usage', () => {
     await h.waitFor(/fake claude attached/);
     await h.keys('C-q', 'C-l');
     await h.waitFor(/^> alpha/m);
-    await sleep(2500);
+    // 戻ったときの処理(debug.log に return が出る)は、Usage を取り直すかを決めてから、更新を始める。その更新が終わるまで
+    // 待ってから数える。取り直すなら、claude -p は、その更新の claude agents(1.5 秒かかる)より先に始まっている。
+    // 終わったことは、戻ったときの処理よりあとに処理されるキー(入力欄を開いて閉じる)の描き直しに refreshing... が
+    // 出ていないことで見る(更新キーで待つと、起動時の取得から負荷で最短の間隔を越えたとき、そのキーが取り直してしまう)。
+    // 固定の時間で待つと、負荷で取り直しが始まる前に数えて通ってしまう(#383)
+    await h.until(
+      'return a0000000 in debug.log',
+      () => h.log(),
+      v => / return a0000000$/m.test(v),
+    );
+    await h.keys('e');
+    await h.waitFor(/Note for alpha/);
+    await h.keys('Escape');
+    await h.waitFor(s => !/Note for/.test(s) && /q quit/.test(s) && !/refreshing\.\.\./.test(s), 15000);
+    expect(h.calls().filter(c => c.args[0] === '-p')).toHaveLength(1);
     expect(h.file('usage.count')).toBe('1');
     // 更新の間隔(既定は 60 秒)たつと自動で更新し、戻ると取り直す
     h.conf({});
     h.update('beta', {state: 'done', status: 'idle'});
-    // 更新と更新の間は並びも段も変わらない
+    // 更新と更新の間は並びも段も変わらない。一定の時間に更新が起きないこと自体を確かめるので、あとに待てる出来事がなく、
+    // 固定の時間で待つ(#383)
     await sleep(3000);
     expect(h.screen()).toMatch(/beta +Working/);
     await h.waitFor(/beta +Review/, REFRESH_MS + 8000);
@@ -155,8 +170,31 @@ describe('更新と Usage', () => {
     h = new Harness();
     h.agents([bg('a', {name: 'alpha'})]);
     h.conf({usageFail: true});
-    await h.start();
-    await sleep(1500);
+    // 取り直しの最短の間隔を短くし、更新キーで2回目の取得を始められるようにする
+    await h.start({env: {WHATNEXT_USAGE_MIN_MS: '1'}});
+    // 取得している間は取り直さないので、2回目の claude -p が呼ばれたら、1回目(失敗)の結果は扱い終えている。
+    // そのあとに押したキーの描き直し(入力欄を開いて閉じる)が出るまで待ってから確かめる。固定の時間で待つと、
+    // 負荷で1回目の結果を扱う前に確かめて通ってしまう(#383)
+    const usageCalls = () => h.calls().filter(c => c.args[0] === '-p').length;
+    // 1回目の取得中に押した更新キーは取り直さないので、2回目が呼ばれるまで押し直す
+    for (let i = 0; ; i++) {
+      await h.keys('r');
+      try {
+        await h.until(
+          'the second claude -p',
+          () => String(usageCalls()),
+          v => Number(v) >= 2,
+          1000,
+        );
+        break;
+      } catch (e) {
+        if (i === 9) throw e;
+      }
+    }
+    await h.keys('e');
+    await h.waitFor(/Note for alpha/);
+    await h.keys('Escape');
+    await h.waitFor(s => !/Note for/.test(s) && /q quit/.test(s));
     expect(h.screen()).not.toMatch(/session \d+%/);
     expect(h.screen()).toMatch(/alpha/);
   });

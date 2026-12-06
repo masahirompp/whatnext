@@ -219,6 +219,10 @@ describe('ダイジェスト', () => {
       expect(live()).toBe(String(h.port));
       process.kill(Number(h.inner('show', '-gv', '@wn_pid').trim()), signal);
       await h.waitFor(/\[exit \d+\]/);
+      // whatnext の画面は、一覧のプロセスが終わって一覧のセッションが消えてから離れる([exit])。SIGTERM の後始末
+      // (作業台を畳むかどうか)は一覧が終わる前に済むので、[exit] を待てば済んでいる。残りの 500ms は、一覧の
+      // セッションが消えたときに tmux が非同期に流すフック(run-shell -b)の分で、そのあとに待てる出来事がないので
+      // 固定の時間で待つ(#383)
       await sleep(500);
       expect(h.sessions()).toContain('sh-a0000000');
       expect(live()).toBe('');

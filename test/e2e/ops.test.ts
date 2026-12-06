@@ -308,7 +308,14 @@ describe('停止と削除', () => {
       v => !v.split(' ').includes('a0000000'),
       15000,
     );
-    await sleep(1000);
+    // 一覧は alpha の画面のセッションを畳んでから Deleted alpha. を出す。一覧の画面(whatnext の画面には映っていない)に
+    // それが出るまで待ってから確かめる。固定の時間で待つと、負荷で消し終える前に確かめて通ってしまう(#383)
+    await h.until(
+      'Deleted alpha. on the list pane',
+      () => h.innerQuiet('capture-pane', '-p', '-t', '=list:'),
+      v => v.includes('Deleted alpha.'),
+    );
+    expect(h.clients().map(c => c.session)).toEqual(['b0000000']);
     expect(h.screen()).toMatch(/fake claude attached to b0000000/);
   });
 
@@ -404,8 +411,20 @@ describe('attach している間のキー', () => {
       () => h.file('open.log').trim(),
       v => v.split('\n').length === 4,
     );
-    // 4つ目のあとに余計に開いていないこと(#351)
-    await sleep(800);
-    expect(h.file('open.log').trim().split('\n').length).toBe(4);
+    // 4つ目のあとに余計に開いていないこと(#351)。一覧に戻ってから poke を開き、その行が届くまで待ってから数える。
+    // 一覧は頼みごとを順に扱うので、ctrl+q v で余計に開くなら、あとで頼んだ poke より先に開き始めている。
+    // 固定の時間で待つと、負荷で余計な1つが届く前に数えて通ってしまう(#383)
+    const appUrl = `vscode://file${app}/?windowId=_blank`;
+    const plainUrl = `vscode://file${plain}/?windowId=_blank`;
+    await h.keys('C-q', 'C-l');
+    await h.waitFor(/^> alpha/m);
+    await h.select('poke');
+    await h.keys('v');
+    await h.until(
+      `${plainUrl} twice in open.log`,
+      () => h.file('open.log'),
+      v => v.split('\n').filter(l => l === plainUrl).length === 2,
+    );
+    expect(h.file('open.log').trim().split('\n')).toEqual([appUrl, plainUrl, appUrl, appUrl, plainUrl]);
   });
 });

@@ -135,8 +135,17 @@ describe('一覧と並び', () => {
     h.conf({agentsFail: true});
     await h.keys('r');
     await h.waitFor(/Could not read claude agents --json/);
+    const agentsCalls = () => h.calls().filter(c => c.args[0] === 'agents').length;
+    const before = agentsCalls();
     await h.keys('C-x', 'e', 'Enter');
-    await sleep(500);
+    // 一覧はキーを順に扱う。あとに押した更新キーの claude agents が呼ばれたら、その前の3つのキーは扱い終えている
+    // (受け付けていれば、stop はそれより先に呼ばれている)。固定の時間で待つと、負荷で扱う前に確かめて通ってしまう(#383)
+    await h.keys('r');
+    await h.until(
+      'claude agents of the refresh key',
+      () => String(agentsCalls()),
+      v => Number(v) > before,
+    );
     expect(h.calls().some(c => c.args[0] === 'stop' || c.args[0] === 'attach')).toBe(false);
     expect(h.screen()).not.toMatch(/Note for/);
     // 読めない間に選んでいた行が消え、次に読めた
@@ -288,7 +297,22 @@ describe('attach', () => {
     await h.start();
     await h.keys('Enter');
     await h.waitFor(/Couldn't attach a0000000/);
-    await sleep(500);
+    // claude の画面のセッションの sh が、キーを1つ読む dd に入るまで待つ(lib/tmux の ensureClaudeSession)。入れば、
+    // キーを押すまで一覧に戻る処理には進まない。固定の時間で待つと、負荷で戻る前に確かめて通ってしまう(#383)
+    // 前面のコマンド(#{pane_current_command})は、ジョブ制御のない sh の子では sh のままなので、ps で sh の子を見る
+    const shell = h.inner('display', '-p', '-t', '=a0000000:', '#{pane_pid}').trim();
+    await h.until(
+      'the shell of a0000000 to wait for a key in dd',
+      () =>
+        execFileSync('ps', ['-A', '-o', 'ppid=,comm='], {encoding: 'utf8'})
+          .split('\n')
+          .map(l => l.trim().split(/\s+/))
+          .filter(r => r[0] === shell)
+          // macOS の ps の comm はフルパス
+          .map(r => r[1]?.split('/').pop())
+          .join(' '),
+      v => v.split(' ').includes('dd'),
+    );
     expect(h.screen()).toMatch(/Couldn't attach/);
     await h.keys('x');
     await h.waitFor(/^> alpha/m);

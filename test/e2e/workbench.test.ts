@@ -102,7 +102,11 @@ describe('作業台の画面', () => {
     expect(h.clients().length).toBe(2);
     // whatnext の画面だけを閉じても、作業台の画面は最後の作業台を映したまま
     await h.closeMain();
-    await sleep(500);
+    // 一覧はクライアントの出入りと頼みごとを、知らせを受けた順に扱う。whatnext の画面が離れたあとに作業台の画面で
+    // 一覧に戻るキーを押し、一覧がそれに答える(画面が閉じていると知らせる)まで待ってから確かめる。固定の時間で
+    // 待つと、負荷で一覧が離れたことを扱う前に確かめて通ってしまう(#383)
+    await h.keysTo('wb2', 'C-q', 'C-l');
+    await h.waitFor(/The list is not open\./, 5000, 'wb2');
     expect(h.clients().map(c => c.session)).toEqual(['sh-a0000000']);
     await h.start();
     await h.select('beta');
@@ -164,7 +168,15 @@ describe('作業台の画面', () => {
     await h.keysTo('wb', 'Enter');
     await h.waitFor(/Workbench closed\.\nNo workbench for alpha yet\./, 8000, 'wb');
     expect(h.sessions()).not.toContain('sh-a0000000');
-    await sleep(1000);
+    // 閉じたあとに作り直さないこと。一覧は知らせと頼みごとを順に扱うので、閉じた知らせのあとに claude の画面で
+    // ctrl+q ctrl+v を頼み、VS Code を開くまで待ってから確かめる。固定の時間で待つと、負荷で作り直しが始まる前に
+    // 確かめて通ってしまう(#383)
+    await h.keys('C-q', 'C-v');
+    await h.until(
+      'a line in open.log',
+      () => h.file('open.log').trim(),
+      v => v.split('\n').length === 1 && v !== '',
+    );
     expect(h.sessions()).not.toContain('sh-a0000000');
     await h.keysTo('wb', 'Enter');
     await h.waitFor(() => wbClient()?.session === 'sh-a0000000', 5000);
@@ -270,11 +282,11 @@ describe('作業台の画面', () => {
     await h.keysTo('wb', 'C-q', 'c');
     const windows = () => h.innerQuiet('list-windows', '-t', '=sh-a0000000', '-F', '#{window_index}').trim();
     await h.until('2 windows in sh-a0000000', windows, v => v.split('\n').length === 2);
-    // 2つ目のあとに余計に作っていないこと(#351)
-    await sleep(500);
-    expect(windows().split('\n').length).toBe(2);
     await h.keysTo('wb', 'C-q', 'C-l');
     await h.waitFor(/^> alpha/m);
+    // 2つ目のあとに余計に作っていないこと(#351)。tmux は作業台の画面のキーを順に扱うので、あとに押した一覧に戻る
+    // キーが効いたあとに数える。固定の時間で待つと、負荷で余計な1つができる前に数えて通ってしまう(#383)
+    expect(windows().split('\n').length).toBe(2);
   });
 
   it('60: whatnext の画面を閉じているときに作業台の画面で一覧に戻るキーを押すと、何もせず知らせる', async () => {
@@ -374,12 +386,12 @@ describe('作業台の画面', () => {
     await h.keysTo('wb', 'C-q', '%');
     const guidePanes = () => h.innerQuiet('list-panes', '-t', '=wbguide:', '-F', '#{pane_id}').trim();
     await h.until('2 panes in wbguide', guidePanes, v => v.split('\n').length === 2);
-    // 2つ目のあとに余計に分けていないこと(#351)
-    await sleep(500);
-    expect(guidePanes().split('\n').length).toBe(2);
     await h.type('sleep 1004', 'wb');
     await h.keysTo('wb', 'Enter');
     await h.waitForCommand('=wbguide:', 'sleep');
+    // 2つ目のあとに余計に分けていないこと(#351)。tmux は作業台の画面のキーを順に扱うので、あとに打った sleep が
+    // 新しいペインで動いてから数える。固定の時間で待つと、負荷で余計な1つができる前に数えて通ってしまう(#383)
+    expect(guidePanes().split('\n').length).toBe(2);
     const mine = h.inner('display', '-p', '-t', '=wbguide:', '#{pane_id}').trim();
     h.inner('kill-pane', '-t', guide);
     await h.select('beta');
@@ -397,13 +409,36 @@ describe('作業台の画面', () => {
     await h.startWorkbench();
     await h.waitFor(/No workbench for alpha yet/, 5000, 'wb');
     const pane = (f: string) => h.innerQuiet('display', '-p', '-t', '=wbguide:0.0', f).trim();
+    const died = () => h.innerQuiet('show', '-gv', '@wn_guide_died').trim();
+    let lastDied = '';
     for (let i = 0; i < 6; i++) {
       const pid = Number(pane('#{pane_pid}'));
+      lastDied = died();
       process.kill(pid, 'SIGKILL');
       if (i < 5) await h.waitFor(() => pane('#{pane_dead}') === '0' && Number(pane('#{pane_pid}')) !== pid, 8000);
     }
     await h.waitFor(() => pane('#{pane_dead}') === '1', 5000);
-    await sleep(2500);
+    // 起動し直すかは pane-died のフックの sh(@wn_paned_sh)が決め、起動し直すときは同じ sh の中で起動し直す。
+    // 6回目の死を書き留めた(@wn_guide_died が変わった)あと、その sh が終わるまで待つ。終わった sh は最後に一覧へ
+    // 知らせるので、そのあとに作業台の画面で ctrl+q ctrl+v を頼み、一覧が VS Code を開くまで待つ(一覧は知らせと
+    // 頼みごとを順に扱う)。固定の時間で待つと、負荷で起動し直す前に確かめて通ってしまう(#383)
+    await h.until('the 6th death in @wn_guide_died', died, v => v !== '' && v !== lastDied);
+    await h.until(
+      'the pane-died hook (@wn_paned_sh) to finish',
+      () =>
+        execFileSync('ps', ['-A', '-ww', '-o', 'args='], {encoding: 'utf8'})
+          .split('\n')
+          // フックが動かす sh と、その中で本文を動かす sh(本文に tmux -L '<ソケット>' を含み、引数で終わる)
+          .filter(l => l.includes(h.socket) && (l.includes('@wn_paned_sh') || / wn wbguide %\d+$/.test(l)))
+          .join('\n'),
+      v => v === '',
+    );
+    await h.keysTo('wb', 'C-q', 'C-v');
+    await h.until(
+      'a line in open.log',
+      () => h.file('open.log').trim(),
+      v => v !== '',
+    );
     expect(pane('#{pane_dead}')).toBe('1');
     expect(h.sessions()).toContain('wbguide');
     expect(wbClient()?.session).toBe('wbguide');
@@ -497,12 +532,20 @@ describe('終了と、端末のウィンドウを閉じたとき', () => {
     await h.waitForCommand('=sh-b0000000:', 'sleep');
     await h.keys('Enter');
     await h.waitFor(/fake claude attached to b0000000/);
+    const pid = h.inner('show', '-gv', '@wn_pid').trim();
     await h.closeMain();
-    // 閉じても一覧は終わらない
-    await sleep(500);
-    expect(h.sessions()).toContain('list');
     await h.start();
     const s = await h.waitFor(/^> └ beta/m);
+    // 閉じても一覧は終わらない。開き直した画面を、閉じる前と同じ一覧のプロセスが扱う(見ていた beta から戻ったとして
+    // debug.log に return を書く)まで待って確かめる。一覧は知らせを順に扱うので、閉じた知らせで終わるなら、ここには
+    // 来ない。固定の時間で待つと、負荷で終わる前に確かめて通ってしまう(#383)
+    await h.until(
+      'return b0000000 in debug.log',
+      () => h.log(),
+      v => new RegExp(`\\[${pid}\\] return b0000000$`, 'm').test(v),
+    );
+    expect(h.inner('show', '-gv', '@wn_pid').trim()).toBe(pid);
+    expect(h.sessions()).toContain('list');
     expect(s).toMatch(/alpha +Waiting/);
     expect(s).toMatch(/↳ メモ/);
     expect(h.inner('list-panes', '-t', '=sh-b0000000:', '-F', '#{pane_current_command}').trim()).toBe('sleep');
